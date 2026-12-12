@@ -24,6 +24,7 @@ args=(
     --ha-prefix "$(bashio::config 'ha_prefix')"
     --fht-retries "$(bashio::config 'fht_retries')"
     --fht-retry-after "$(bashio::config 'fht_retry_after')"
+    --silence-timeout "$(bashio::config 'silence_timeout')"
 )
 
 if bashio::var.has_value "${MQTT_USERNAME}"; then

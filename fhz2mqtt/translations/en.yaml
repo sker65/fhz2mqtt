@@ -21,6 +21,11 @@ configuration:
   fht_retry_after:
     name: Retry after (s)
     description: Seconds to wait for the confirmation before resending (at least 120).
+  silence_timeout:
+    name: Silence timeout (min)
+    description: >-
+      Minutes without any radio frame after which the FHZ counts as hung and is re-initialised
+      (0 = off, at least 5).
   instance_name:
     name: Instance name
     description: MQTT topic prefix and client id.

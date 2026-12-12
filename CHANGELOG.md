@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Receive watchdog: an FHZ that hangs with its port open (no radio frames, no answers) is
+  re-initialised after `--silence-timeout` minutes without radio (default 15, `0` = off), as a
+  restart would do. Before, such a hang went unnoticed for weeks.
+- `connected` is `2` only once the FHZ answers after opening, and drops to `1` on radio silence
+  until frames arrive again (was: port open).
+- `status/last_received`: time of the last radio frame, Home Assistant diagnostic sensor
+  _Last received_ on the bridge.
+- Log: `fhz answering` / `fhz receiving` after opening, `fht <addr> heard again after …` after
+  more than 30 minutes, a missing free-buffer answer once (not only when sending) and its return,
+  and one line instead of one per thermostat when several are silent because nothing is received.
+
 ## 0.6.0
 
 - `--serialport tcp://<host>:<port>`: FHZ behind a serial-to-network converter (Lantronix XPort,

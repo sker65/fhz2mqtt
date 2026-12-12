@@ -16,6 +16,7 @@ options:
   fht_buffer_check: true
   fht_retries: 2
   fht_retry_after: 240
+  silence_timeout: 15
   instance_name: fhz
   log_level: info
   ha_prefix: homeassistant
@@ -26,6 +27,7 @@ schema:
   fht_buffer_check: bool
   fht_retries: int(0,5)
   fht_retry_after: int(120,)
+  silence_timeout: int(0,)
   instance_name: match(^[A-Za-z0-9_-]+$)
   mqtt_url: str?
   mqtt_username: str?

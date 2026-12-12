@@ -21,6 +21,7 @@ temperature, valve, battery and window sensors, and buttons for time sync and re
 | `fht_buffer_check` | `true`          | ask the FHZ for its free FHT buffer, hold what doesn't fit                              |
 | `fht_retries`      | `2`             | resend unconfirmed FHT commands at most this often (0 = off)                            |
 | `fht_retry_after`  | `240`           | seconds to wait for the confirmation before resending (min 120)                         |
+| `silence_timeout`  | `15`            | minutes without radio after which the FHZ is re-initialised (0 = off, min 5)            |
 | `instance_name`    | `fhz`           | MQTT topic prefix                                                                       |
 | `mqtt_url`         | –               | external broker only, e.g. `mqtt://broker:1883`; with `mqtt_username` / `mqtt_password` |
 | `log_level`        | `info`          | `debug` logs the raw traffic (`fhz <` / `fhz >`)                                        |
@@ -45,5 +46,9 @@ Thermostats appear in Home Assistant as soon as the FHZ hears them (an FHT80b se
 minutes). Commands take up to a few minutes: the FHZ waits for the thermostat's receive window;
 the _Pending_ binary sensor shows a command on its way. Pairing, topics and the address format are
 described in the [README](https://github.com/sker65/fhz2mqtt#readme).
+
+An FHZ can hang with its port open and receive nothing. When no radio frame arrived for
+`silence_timeout` minutes, the app reopens the FHZ (as a restart would) and the bridge's
+_Connected_ sensor goes off until frames arrive again; _Last received_ shows the last frame.
 
 The FHZ clock and the FHT `sync-time` use the time zone of Home Assistant.

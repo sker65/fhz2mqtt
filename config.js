@@ -30,6 +30,12 @@ export const OPTIONS = {
         describe: 'seconds to wait for the confirmation before resending (min 120)',
         default: 240,
     },
+    'silence-timeout': {
+        type: 'number',
+        describe:
+            'minutes without any radio frame after which the FHZ counts as hung and is re-initialised (0 = off, min 5)',
+        default: 15,
+    },
     only: {
         type: 'string',
         describe: 'handle only these FHT addresses, e.g. "1a2b,3c4d" (others are neither published nor sent to)',

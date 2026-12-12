@@ -34,6 +34,13 @@ test('the bridge announces the free FHT buffer', () => {
     assert.equal(bridge.components.fhtbuf.stat_t, 'fhz/status/fhtbuf');
 });
 
+test('the bridge announces the time of the last radio frame', () => {
+    const [bridge] = discoveryModel({name: 'fhz', adapter: 'fhz2mqtt', addresses: []});
+    assert.equal(bridge.components.last_received.stat_t, 'fhz/status/last_received');
+    assert.equal(bridge.components.last_received.dev_cla, 'timestamp');
+    assert.equal(bridge.components.last_received.ent_cat, 'diagnostic');
+});
+
 test('each FHT has a last seen timestamp sensor', () => {
     const [, fht] = discoveryModel({name: 'fhz', adapter: 'fhz2mqtt', addresses: ['1234']});
     assert.equal(fht.components.last_seen.stat_t, 'fhz/status/fht/1234/last_seen');

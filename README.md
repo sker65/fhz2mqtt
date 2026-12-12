@@ -60,6 +60,7 @@ installs the npm release of the same version, so the app and the npm package are
 | `--fht-buffer-check` | `FHZ2MQTT_FHT_BUFFER_CHECK` | `true`         | ask the FHZ for its free FHT buffer, hold what doesn't fit                    |
 | `--fht-retries`      | `FHZ2MQTT_FHT_RETRIES`      | `2`            | resend unconfirmed FHT commands at most this often (0 = off, max 5)           |
 | `--fht-retry-after`  | `FHZ2MQTT_FHT_RETRY_AFTER`  | `240`          | seconds to wait for the confirmation before resending (min 120)               |
+| `--silence-timeout`  | `FHZ2MQTT_SILENCE_TIMEOUT`  | `15`           | minutes without radio after which the FHZ is re-initialised (0 = off, min 5)  |
 | `-n, --name`         | `FHZ2MQTT_NAME`             | `fhz`          | topic prefix                                                                  |
 
 ### FHZ on the network
@@ -74,7 +75,9 @@ Plus the shared options of mqtt-interfaces-core (`-u`, `--ha-discovery`, `-v`, .
 
 ## Topics
 
-- `fhz/connected` — `0` / `1` / `2` (FHZ open)
+- `fhz/connected` — `0` / `1` / `2` (FHZ answers; see [Receive watchdog](#receive-watchdog))
+- `fhz/status/last_received` — ISO time of the last radio frame the FHZ reported (at most once a
+  minute), Home Assistant diagnostic sensor _Last received_
 - `fhz/status/fht/<addr>/<field>` (retained, `{val, ts, lc}`): `measured_temp`, `desired_temp`,
   `mode` (`AUTO`/`MANU`/`HOLIDAY`/`HOLIDAY_SHORT`), `actuator` (%), `battery_low`, `window_open`,
   `window_sensor_fault`, `low_temp`, `windowopen_temp`, `day_temp`, `night_temp`, `lowtemp_offset`,
@@ -132,6 +135,22 @@ fhz2mqtt therefore keeps its own FHT queue, like FHEM's `fhtsoftbuffer`:
   commands.
 - A newer command of the same kind for the same thermostat (e.g. `desired-temp`) replaces a
   pending one instead of queueing behind it.
+
+## Receive watchdog
+
+An FHZ can hang with its port open: it then reports no radio frames and answers no queries, and
+only reopening the port (which sends the init sequence again) brings it back. The thermostats send
+every few minutes, so fhz2mqtt treats radio silence as such a hang:
+
+- `connected` is `2` only once the FHZ answered after opening, not when the port is merely open.
+- When no radio frame (from any FHT, or FS20/HMS) arrived for `--silence-timeout` minutes while
+  thermostats are known, the log says `fhz silent for …, re-initialising`, `connected` drops to `1`
+  and the port is reopened; it repeats every `--silence-timeout` minutes until frames arrive again.
+  After that, `connected` returns with the first radio frame (`fhz receiving again after …`).
+- A thermostat heard again after more than 30 minutes is logged (`fht 1a2b heard again after 3 h`),
+  and a missing answer to the free-buffer query is logged once, with its return.
+
+For an alert in Home Assistant, use the bridge's _Connected_ binary sensor or _Last received_.
 
 ## License
 

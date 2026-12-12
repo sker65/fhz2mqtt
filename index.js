@@ -12,6 +12,7 @@ import {discoveryModel} from './lib/hadiscovery.js';
 import {handle as handleInstall} from './lib/install.js';
 import {discoveryHint} from './lib/discovery.js';
 import {TcpPort, parseTcpAddress} from './lib/transport.js';
+import {RxWatch, duration} from './lib/rx-watch.js';
 
 // --discover / --serialport auto, before the installer so --install persists the by-id path
 if (config.discover || config.serialport === 'auto') {
@@ -44,7 +45,10 @@ const QUEUE_CHECK_MS = 30000; // FHEM's softbuffer timer
 const FHTBUF_TIMEOUT_MS = 2000;
 const BUFFER_WATCH_MS = 5 * 60000; // poll the free FHT buffer also when nothing is queued
 const BUFFER_STUCK_MS = 30 * 60000;
-const LAST_SEEN_MS = 60000; // publish last_seen at most once a minute per thermostat // below its empty size this long with nothing pending: warn
+const LAST_SEEN_MS = 60000; // publish last_seen / last_received at most once a minute
+const HEARD_AGAIN_MS = 30 * 60000; // log a thermostat heard again after this long
+const ANSWER_TIMEOUT_MS = 10000; // the FHZ answers the init sequence within this after opening
+const SILENCE_CHECK_MS = 60000;
 
 const retries = Number(config.fhtRetries);
 const retryAfter = Number(config.fhtRetryAfter);
@@ -54,6 +58,11 @@ if (!Number.isInteger(retries) || retries < 0 || retries > 5) {
 }
 if (!Number.isFinite(retryAfter) || retryAfter < 120) {
     console.error('--fht-retry-after must be at least 120 seconds (the FHT listens about every 2 minutes)');
+    process.exit(1);
+}
+const silenceTimeout = Number(config.silenceTimeout);
+if (!Number.isFinite(silenceTimeout) || silenceTimeout < 0 || (silenceTimeout > 0 && silenceTimeout < 5)) {
+    console.error('--silence-timeout must be 0 (off) or at least 5 minutes');
     process.exit(1);
 }
 
@@ -88,6 +97,8 @@ const adapter = createAdapter({
         clearTimeout(reconnectTimer);
         clearInterval(queueTimer);
         clearInterval(bufferTimer);
+        clearInterval(silenceTimer);
+        clearTimeout(answerTimer);
         if (port?.isOpen) {
             return new Promise((resolve) => port.close(() => resolve()));
         }
@@ -157,6 +168,23 @@ let bufferWaiter = null;
 let bufferEmpty = 0;
 let bufferLowSince = null;
 let bufferWarned = false;
+let bufferSilentSince = null; // the FHZ stopped answering the buffer query
+
+/** Answer to the free-buffer query, null if none came. Logs only the transitions. */
+function bufferAnswer(free, now) {
+    if (free === null) {
+        if (bufferSilentSince === null) {
+            bufferSilentSince = now;
+            log.warn('fhz does not report its free FHT buffer');
+        }
+        return;
+    }
+    if (bufferSilentSince !== null) {
+        log.info(`fhz reports its free FHT buffer again after ${duration(now - bufferSilentSince)}`);
+        bufferSilentSince = null;
+    }
+    noteBuffer(free, now);
+}
 
 function noteBuffer(free, now) {
     pubStatus('fhtbuf', free);
@@ -183,10 +211,7 @@ async function watchBuffer() {
     }
     pumping = true;
     try {
-        const free = await readFhtBuffer();
-        if (free !== null) {
-            noteBuffer(free, Date.now());
-        }
+        bufferAnswer(await readFhtBuffer(), Date.now());
     } finally {
         pumping = false;
     }
@@ -216,16 +241,30 @@ async function pump() {
         let free = Infinity;
         if (config.fhtBufferCheck && fhtQueue.hasDue(Date.now())) {
             free = await readFhtBuffer();
+            bufferAnswer(free, Date.now());
             if (free === null) {
-                log.warn('fhz did not report its free FHT buffer, sending without the check');
-                free = Infinity;
+                free = Infinity; // send without the check
             } else {
                 log.debug(`fhz FHT buffer ${free} bytes free, ${fhtQueue.length} queued`);
-                noteBuffer(free, Date.now());
             }
         }
-        const {send: due, expired} = fhtQueue.take(free, Date.now());
+        const now = Date.now();
+        const {send: due, expired} = fhtQueue.take(free, now);
+        // several thermostats silent and nothing received at all: the receiver, not the thermostats
+        const silent = expired.filter((e) => e.reason === 'silent');
+        const quiet = rx.lastRadio === null ? null : now - rx.lastRadio;
+        const deaf = new Set(silent.map((e) => e.address)).size > 1 && (quiet === null || quiet >= retryAfter * 1000);
+        if (deaf) {
+            log.warn(
+                `fht ${silent.map((e) => `${e.address} ${e.label}`).join(', ')}: not resending, no thermostat heard ` +
+                    (quiet === null ? 'since start' : `for ${duration(quiet)}`) +
+                    ', the FHZ receives nothing',
+            );
+        }
         for (const e of expired) {
+            if (deaf && e.reason === 'silent') {
+                continue; // in the line above
+            }
             log.warn(
                 e.reason === 'silent'
                     ? `fht ${e.address} ${e.label}: thermostat not heard since sending, not resending (the FHZ still holds it)`
@@ -259,6 +298,47 @@ let writing = false;
 const frames = new FrameDecoder({onBad: (why, hex) => log.debug(`fhz < ${why}: ${hex}`)});
 const fht = new FhtDecoder();
 const lastSeen = new Map();
+const rx = new RxWatch({silentMs: silenceTimeout * 60000});
+let lastReceivedShown = 0;
+let answerTimer = null;
+const silenceTimer = setInterval(() => checkSilence(), SILENCE_CHECK_MS);
+
+/** Publish `connected` from what the FHZ did, not from the port being open. */
+function updateConnected() {
+    adapter.setDeviceConnected(rx.connected());
+}
+
+/** A radio frame came in: the receiver works. */
+function onRadio(now) {
+    const {first, gapMs} = rx.radio(now);
+    if (first) {
+        log.info(`fhz receiving${gapMs !== null && gapMs >= HEARD_AGAIN_MS ? ` again after ${duration(gapMs)}` : ''}`);
+    }
+    if (now - lastReceivedShown >= LAST_SEEN_MS) {
+        lastReceivedShown = now;
+        pubStatus('last_received', new Date(now).toISOString());
+    }
+}
+
+/*
+ * Receive watchdog: thermostats send every few minutes, so radio silence means the FHZ hangs
+ * (the port stays open, nothing arrives). Reopening sends the init sequence again, which brings
+ * it back, as a restart would.
+ */
+function checkSilence() {
+    const silentMs = rx.silent(Date.now(), seen.size > 0);
+    if (!silentMs || !port?.isOpen) {
+        return;
+    }
+    log.warn(`fhz silent for ${duration(silentMs)}, re-initialising`);
+    updateConnected();
+    port.close((err) => {
+        if (err) {
+            log.warn('fhz close:', err.message);
+            scheduleReconnect();
+        }
+    });
+}
 
 function send(fn, data) {
     queue.push(encodeFrame(fn, data));
@@ -281,8 +361,13 @@ function drain() {
 
 function onFrame(frame) {
     log.debug('fhz <', frame);
+    if (rx.answer()) {
+        clearTimeout(answerTimer);
+        log.info('fhz answering');
+    }
     const answer = parseFhzAnswer(frame);
     if (answer) {
+        updateConnected();
         log.debug('fhz answer', JSON.stringify(answer));
         if (answer.fhtbuf !== undefined && bufferWaiter) {
             bufferWaiter(answer.fhtbuf);
@@ -290,6 +375,10 @@ function onFrame(frame) {
         return;
     }
     const msg = parseFhtFrame(frame);
+    if (!msg?.fromFhz) {
+        onRadio(Date.now()); // FS20, HMS and other FHTs count too: the receiver works
+    }
+    updateConnected();
     if (!msg) {
         return; // FS20, HMS, ... are not ours
     }
@@ -300,8 +389,12 @@ function onFrame(frame) {
     if (!msg.fromFhz) {
         const now = Date.now();
         fhtQueue.heard(msg.address, now);
+        const prev = lastSeen.get(msg.address);
+        if (prev !== undefined && now - prev >= HEARD_AGAIN_MS) {
+            log.info(`fht ${msg.address} heard again after ${duration(now - prev)}`);
+        }
         // Home Assistant does not rewrite unchanged MQTT states, so "last heard" needs its own item
-        if (now - (lastSeen.get(msg.address) ?? 0) >= LAST_SEEN_MS) {
+        if (now - (prev ?? 0) >= LAST_SEEN_MS) {
             lastSeen.set(msg.address, now);
             pubStatus(`fht/${msg.address}/last_seen`, new Date(now).toISOString());
         }
@@ -335,7 +428,10 @@ function open() {
     port.on('data', (chunk) => frames.push(chunk).forEach(onFrame));
     port.on('close', () => {
         log.warn('fhz closed', config.serialport);
-        adapter.setDeviceConnected(false);
+        clearTimeout(answerTimer);
+        rx.closed();
+        updateConnected();
+        bufferSilentSince = null;
         queue.length = 0;
         fhtQueue.resetSent(); // the FHZ may have lost its buffer: send pending commands again
         // a replugged FHZ reports a different free size at first (42 instead of 74 on an FHZ1300)
@@ -352,7 +448,9 @@ function open() {
             return;
         }
         log.info('fhz opened', config.serialport);
-        adapter.setDeviceConnected(true);
+        rx.opened(Date.now());
+        // connected follows once the FHZ answers the init sequence
+        answerTimer = setTimeout(() => log.warn('fhz opened but does not answer'), ANSWER_TIMEOUT_MS);
         for (const [fn, data] of initSequence({fhtCode: config.fhtCode})) {
             send(fn, data);
         }
